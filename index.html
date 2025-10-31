@@ -1,0 +1,959 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>PJOK Seru Bersama Bu Siti</title>
+    <!-- Memuat Tailwind CSS untuk desain yang cepat dan responsif -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- Memuat Font Inter -->
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;600;700;800&display=swap" rel="stylesheet">
+    <style>
+        body {
+            font-family: 'Inter', sans-serif;
+            background-color: #f0fdf4; /* Warna latar belakang minty light */
+        }
+        .card-shadow {
+            box-shadow: 0 10px 15px -3px rgba(0, 0, 0, 0.1), 0 4px 6px -2px rgba(0, 0, 0, 0.05);
+        }
+        .grade-button:hover {
+            transform: translateY(-3px);
+            box-shadow: 0 15px 25px -5px rgba(255, 100, 0, 0.3);
+        }
+        .active-tab {
+            border-bottom: 3px solid #F97316; /* Orange-500 */
+        }
+        /* Custom styles for the Kinesthetic Section Animation */
+        .kinesthetic-box {
+            animation: bounce-scale 2s infinite alternate ease-in-out;
+        }
+        @keyframes bounce-scale {
+            0% { transform: translateY(0) scale(1); }
+            100% { transform: translateY(-10px) scale(1.02); }
+        }
+        /* Custom style for Drag & Drop (Quiz) */
+        .draggable {
+            cursor: grab;
+            transition: transform 0.2s;
+        }
+        .dropzone {
+            min-height: 8rem;
+            border: 2px dashed #9ca3af;
+            transition: background-color 0.3s;
+        }
+        .dropzone.drag-over {
+            background-color: #d1fae5;
+            border-color: #059669;
+        }
+        .quiz-success {
+            animation: pulse-border 1s infinite;
+        }
+        @keyframes pulse-border {
+            0% { box-shadow: 0 0 0 0 rgba(5, 150, 105, 0.4); }
+            70% { box-shadow: 0 0 0 10px rgba(5, 150, 105, 0); }
+            100% { box-shadow: 0 0 0 0 rgba(5, 150, 105, 0); }
+        }
+        .admin-box {
+            background-color: #FEF3C7; /* Yellow-100 */
+            border: 2px solid #F59E0B; /* Amber-500 */
+        }
+
+    </style>
+</head>
+<body class="min-h-screen">
+    <!-- Kontainer Utama Aplikasi -->
+    <div id="app-container" class="max-w-4xl mx-auto p-4 md:p-8">
+        <!-- Konten akan dirender di sini oleh JavaScript -->
+        <div id="loading" class="text-center p-12 text-xl text-gray-600 font-semibold">
+            Memuat data...
+        </div>
+    </div>
+
+    <script type="module">
+        // Import Firebase modules
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+        import { getAuth, signInAnonymously, signInWithCustomToken, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+        import { getFirestore, doc, setDoc, deleteDoc, onSnapshot, collection, query, setLogLevel } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+
+        // --- GLOBAL STATE & VARIABLES ---
+        
+        let app;
+        let db;
+        let auth;
+        let userId;
+        let isAuthReady = false;
+        let appId;
+        const appContainer = document.getElementById('app-container');
+
+        let state = {
+            view: 'LOADING', // LOADING, HOME, GRADE_SELECT, MATERIAL_DETAIL, ADMIN
+            selectedGrade: null,
+            selectedMaterialId: null,
+            activeTab: 'STORY', // STORY, VAK, QUIZ, LIST, FORM (for admin)
+            quizData: null,
+            isQuizSubmitted: false,
+            firestoreMaterials: {}, // Data materi dari Firestore, dikelompokkan per kelas
+            adminEditForm: {
+                docId: null, // Firestore Document ID for editing
+                grade: 1, // Default to 1
+                name: '',
+                icon: '🏃‍♂️', // Default Icon
+                story: '',
+                visualContent: '',
+                visualUrl: 'https://placehold.co/600x300/4F46E5/FFFFFF?text=Ilustrasi+Materi',
+                auditoryContent: '',
+                kinestheticContent: '',
+                // QUIZ DATA (Untuk C1/C2 - Mencocokkan)
+                quizTitle: 'Kuis Mencocokkan Istilah PJOK',
+                quizDescription: 'Tarik dan jatuhkan istilah ke deskripsi yang tepat.',
+                // Quiz data disimpan dalam JSON string di form untuk C3-C6 yang lebih kompleks
+                quizTermsJson: JSON.stringify([
+                    { id: 1, term: 'Berjalan', correctDrop: 1 },
+                    { id: 2, term: 'Berlari', correctDrop: 2 }
+                ], null, 2),
+                quizDefinitionsJson: JSON.stringify([
+                    { id: 1, text: 'Gerak lokomotor tanpa mengangkat kedua kaki secara bersamaan.' },
+                    { id: 2, text: 'Gerak lokomotor dengan fase melayang di udara.' }
+                ], null, 2),
+            },
+        };
+
+        // --- FIREBASE INITIALIZATION ---
+
+        async function initializeFirebase() {
+            // Dapatkan variabel global dari Canvas
+            appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
+            const firebaseConfig = typeof __firebase_config !== 'undefined' ? JSON.parse(__firebase_config) : null;
+            const initialAuthToken = typeof __initial_auth_token !== 'undefined' ? __initial_auth_token : null;
+
+            if (!firebaseConfig) {
+                console.error("Firebase configuration is missing.");
+                state.view = 'HOME';
+                render();
+                return;
+            }
+
+            try {
+                app = initializeApp(firebaseConfig);
+                db = getFirestore(app);
+                auth = getAuth(app);
+
+                setLogLevel('Debug');
+
+                if (initialAuthToken) {
+                    await signInWithCustomToken(auth, initialAuthToken);
+                } else {
+                    await signInAnonymously(auth);
+                }
+
+                onAuthStateChanged(auth, (user) => {
+                    if (user) {
+                        userId = user.uid;
+                    } else {
+                        userId = crypto.randomUUID();
+                    }
+                    isAuthReady = true;
+                    loadMaterials(); // Mulai memuat data setelah otentikasi siap
+                });
+
+            } catch (error) {
+                console.error("Error initializing Firebase or signing in:", error);
+                state.view = 'HOME';
+                render();
+            }
+        }
+
+        // --- FIREBASE DATA & CRUD FUNCTIONS ---
+
+        function processMaterials(data) {
+            const grouped = {};
+            data.forEach(item => {
+                const grade = item.grade;
+                if (!grouped[grade]) {
+                    grouped[grade] = {
+                        title: `Kelas ${grade} - Materi PJOK`,
+                        material: [],
+                    };
+                }
+                grouped[grade].material.push(item);
+            });
+            return grouped;
+        }
+
+        function loadMaterials() {
+            if (!isAuthReady || !db) return;
+
+            // Koleksi publik: /artifacts/{appId}/public/data/pjok-materials
+            const collectionPath = `artifacts/${appId}/public/data/pjok-materials`;
+            const q = query(collection(db, collectionPath));
+
+            onSnapshot(q, (snapshot) => {
+                const materialsList = [];
+                snapshot.forEach((doc) => {
+                    materialsList.push({ ...doc.data(), docId: doc.id });
+                });
+
+                state.firestoreMaterials = processMaterials(materialsList);
+
+                if (state.view === 'LOADING') {
+                    state.view = 'HOME';
+                }
+                // Pastikan tampilan saat ini diperbarui
+                render();
+            }, (error) => {
+                console.error("Error fetching materials:", error);
+                if (state.view === 'LOADING') state.view = 'HOME';
+                render();
+            });
+        }
+
+        async function saveMaterial() {
+            const form = state.adminEditForm;
+            const docId = form.docId || Date.now().toString();
+
+            if (!form.grade || !form.name || !form.story) {
+                showMessageBox('Kelas, Nama Materi, dan Cerita Bu Siti wajib diisi.');
+                return;
+            }
+
+            let parsedQuiz = null;
+            try {
+                // Konversi string JSON Quiz dari form menjadi objek
+                const terms = JSON.parse(form.quizTermsJson);
+                const definitions = JSON.parse(form.quizDefinitionsJson);
+                
+                // Tambahkan validasi sederhana untuk kuis
+                if (terms.length > 0 && definitions.length > 0) {
+                    parsedQuiz = {
+                        title: form.quizTitle,
+                        description: form.quizDescription,
+                        questions: terms.map(t => ({
+                            id: t.id,
+                            term: t.term,
+                            correctDrop: t.correctDrop,
+                            currentDrop: null,
+                            isCorrect: false,
+                        })),
+                        definitions: definitions.map(d => ({
+                            id: d.id,
+                            text: d.text,
+                            matchingTermId: null,
+                        }))
+                    };
+                }
+            } catch (e) {
+                showMessageBox("Format JSON Quiz salah. Pastikan menggunakan tanda kutip ganda dan struktur Array/Object yang benar.");
+                return;
+            }
+
+
+            const materialData = {
+                id: form.docId || `M${docId}`,
+                name: form.name,
+                grade: parseInt(form.grade),
+                icon: form.icon,
+                story: { title: `Cerita Bu Siti: ${form.name}`, content: form.story },
+                visual: {
+                    title: `Lihat dan Pahami: ${form.name} (Visual)`,
+                    content: form.visualContent,
+                    imageUrl: form.visualUrl || 'https://placehold.co/600x300/4F46E5/FFFFFF?text=Ilustrasi+Materi'
+                },
+                auditory: {
+                    title: "Dengarkan Penjelasan Penting (Auditori)",
+                    content: form.auditoryContent,
+                },
+                kinesthetic: {
+                    title: "Ayo Coba: Aktivitas Kinestetik",
+                    content: form.kinestheticContent,
+                },
+                quiz: parsedQuiz, // Tambahkan struktur kuis lengkap
+            };
+
+            const materialDocRef = doc(db, `artifacts/${appId}/public/data/pjok-materials`, docId);
+
+            try {
+                await setDoc(materialDocRef, materialData, { merge: true });
+                showMessageBox(`Materi '${form.name}' berhasil disimpan!`);
+                resetAdminForm();
+                state.activeTab = 'LIST'; // Kembali ke daftar materi setelah simpan
+            } catch (e) {
+                console.error("Error adding/updating document: ", e);
+                showMessageBox("Gagal menyimpan materi. Cek konsol untuk detail error.");
+            }
+        }
+
+        async function deleteMaterial(docId, materialName) {
+            if (!window.confirm(`Apakah Anda yakin ingin menghapus materi: ${materialName}?`)) return; // Menggunakan window.confirm untuk konfirmasi kritis
+
+            try {
+                const materialDocRef = doc(db, `artifacts/${appId}/public/data/pjok-materials`, docId);
+                await deleteDoc(materialDocRef);
+                showMessageBox(`Materi '${materialName}' berhasil dihapus.`);
+            } catch (e) {
+                console.error("Error deleting document: ", e);
+                showMessageBox("Gagal menghapus materi. Cek konsol untuk detail error.");
+            }
+        }
+
+        // --- HELPER UI & NAVIGASI ---
+        
+        // Perbaikan: Fungsi navigate harus dideklarasikan di level modul agar dapat diakses oleh onclick=""
+        window.navigate = function(view, grade = null, materialId = null) {
+            state.view = view;
+            state.selectedGrade = grade;
+            state.selectedMaterialId = materialId;
+            state.activeTab = (view === 'ADMIN') ? 'LIST' : 'STORY';
+            state.isQuizSubmitted = false;
+
+            // Reset/Setup Quiz Data
+            if (view === 'MATERIAL_DETAIL') {
+                const gradeMaterials = state.firestoreMaterials[grade]?.material || [];
+                const material = gradeMaterials.find(m => m.id === materialId);
+                if (material && material.quiz) {
+                   // Clone the quiz object to allow manipulation during the session
+                   state.quizData = JSON.parse(JSON.stringify(material.quiz));
+                } else {
+                   state.quizData = null;
+                }
+            } else {
+                 state.quizData = null;
+            }
+
+            render();
+        }
+
+        window.setActiveTab = function(tab) {
+            state.activeTab = tab;
+            state.isQuizSubmitted = false;
+            if (tab === 'FORM') {
+                // Ensure form data is fresh if switching to form
+                resetAdminForm(); 
+            }
+            render();
+        }
+
+        window.showMessageBox = function(message) {
+            const messageElement = document.createElement('div');
+            messageElement.className = 'fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50';
+            messageElement.innerHTML = `
+                <div class="bg-white p-6 rounded-xl shadow-xl max-w-sm mx-4 text-center">
+                    <p class="text-xl font-bold text-gray-800 mb-4">${message}</p>
+                    <button onclick="this.parentNode.parentNode.remove()" 
+                            class="w-full bg-orange-500 text-white py-2 rounded-md font-semibold hover:bg-orange-600 transition">
+                        OK, Mengerti
+                    </button>
+                </div>
+            `;
+            document.body.appendChild(messageElement);
+        }
+
+        // --- QUIZ LOGIC (Drag & Drop C1-C2) ---
+
+        window.allowDrop = function(event) { event.preventDefault(); event.currentTarget.classList.add('drag-over'); }
+        window.handleDragLeave = function(event) { event.currentTarget.classList.remove('drag-over'); }
+        window.drag = function(event) { 
+            event.dataTransfer.setData("text", event.target.id); 
+            // Tambahkan visual feedback saat drag
+            event.target.classList.add('opacity-50', 'ring-4', 'ring-indigo-500');
+        }
+
+        window.drop = function(event) {
+            event.preventDefault(); 
+            event.currentTarget.classList.remove('drag-over');
+            
+            const data = event.dataTransfer.getData("text"); 
+            const draggedElement = document.getElementById(data);
+            draggedElement.classList.remove('opacity-50', 'ring-4', 'ring-indigo-500'); // Hapus feedback
+
+            const termId = parseInt(data.split('-')[1]);
+            const definitionElement = event.target.closest('.dropzone');
+            if (!definitionElement) return;
+
+            const definitionId = parseInt(definitionElement.id.split('-')[1]);
+            
+            const currentQuiz = state.quizData;
+            if (!currentQuiz) return;
+
+            // Cari istilah yang sebelumnya menempati dropzone ini
+            const existingTerm = currentQuiz.questions.find(q => q.currentDrop === definitionId);
+            if (existingTerm) { 
+                // Kosongkan dropzone lama
+                existingTerm.currentDrop = null; 
+                existingTerm.isCorrect = false; 
+            }
+            
+            // Tempatkan istilah baru
+            const droppingTerm = currentQuiz.questions.find(q => q.id === termId);
+            droppingTerm.currentDrop = definitionId;
+            // Cek kebenaran
+            droppingTerm.isCorrect = droppingTerm.correctDrop === definitionId;
+            
+            // Update definisi
+            currentQuiz.definitions.find(d => d.id === definitionId).matchingTermId = termId;
+            
+            render();
+        }
+
+        window.checkQuizResult = function() { state.isQuizSubmitted = true; render(); }
+        window.resetQuiz = function() {
+            // Dapatkan kembali data kuis asli dari materi
+            const gradeMaterials = state.firestoreMaterials[state.selectedGrade]?.material || [];
+            const material = gradeMaterials.find(m => m.id === state.selectedMaterialId);
+
+            if (material && material.quiz) {
+                // Reset state.quizData menggunakan klon dari data Firestore
+                state.quizData = JSON.parse(JSON.stringify(material.quiz));
+                state.isQuizSubmitted = false;
+                render();
+            }
+        }
+
+        // --- ADMIN FORM HELPERS ---
+
+        window.editMaterial = function(material) {
+             state.adminEditForm = {
+                docId: material.docId,
+                grade: material.grade,
+                name: material.name,
+                icon: material.icon,
+                story: material.story.content,
+                visualContent: material.visual.content,
+                visualUrl: material.visual.imageUrl,
+                auditoryContent: material.auditory.content,
+                kinestheticContent: material.kinesthetic.content,
+                quizTitle: material.quiz?.title || 'Kuis Mencocokkan Istilah PJOK',
+                quizDescription: material.quiz?.description || 'Tarik dan jatuhkan istilah ke deskripsi yang tepat.',
+                // Konversi kembali struktur kuis menjadi JSON string untuk form
+                quizTermsJson: JSON.stringify(material.quiz?.questions.map(q => ({
+                    id: q.id, term: q.term, correctDrop: q.correctDrop
+                })) || [], null, 2),
+                quizDefinitionsJson: JSON.stringify(material.quiz?.definitions.map(d => ({
+                    id: d.id, text: d.text
+                })) || [], null, 2),
+             };
+             navigate('ADMIN');
+             state.activeTab = 'FORM'; // Langsung buka formulir
+             render();
+        }
+
+        window.resetAdminForm = function() {
+             state.adminEditForm = {
+                docId: null,
+                grade: 1,
+                name: '',
+                icon: '🏃‍♂️',
+                story: '',
+                visualContent: '',
+                visualUrl: 'https://placehold.co/600x300/4F46E5/FFFFFF?text=Ilustrasi+Materi',
+                auditoryContent: '',
+                kinestheticContent: '',
+                quizTitle: 'Kuis Mencocokkan Istilah PJOK',
+                quizDescription: 'Tarik dan jatuhkan istilah ke deskripsi yang tepat.',
+                quizTermsJson: JSON.stringify([
+                    { id: 1, term: 'Berjalan', correctDrop: 1 },
+                    { id: 2, term: 'Berlari', correctDrop: 2 }
+                ], null, 2),
+                quizDefinitionsJson: JSON.stringify([
+                    { id: 1, text: 'Gerak lokomotor tanpa mengangkat kedua kaki secara bersamaan.' },
+                    { id: 2, text: 'Gerak lokomotor dengan fase melayang di udara.' }
+                ], null, 2),
+            };
+        }
+
+        window.updateAdminForm = function(field, value) {
+            state.adminEditForm[field] = value;
+            // Gunakan render ulang hanya jika diperlukan (misalnya preview)
+        }
+        
+        window.saveMaterial = saveMaterial;
+        window.deleteMaterial = deleteMaterial;
+
+        // --- RENDER FUNCTIONS ---
+
+        function renderHome() {
+            const materials = state.firestoreMaterials;
+            const gradeKeys = Object.keys(materials).sort((a, b) => a - b);
+            const content = gradeKeys.length > 0 ? gradeKeys.map(grade => {
+                const data = materials[grade];
+                return `
+                    <button onclick="navigate('GRADE_SELECT', ${grade})"
+                        class="grade-button p-6 bg-white rounded-xl card-shadow transition duration-300 transform hover:bg-yellow-100 flex flex-col items-center space-y-3">
+                        <span class="text-5xl">${data.material[0]?.icon || '📚'}</span>
+                        <h2 class="text-2xl font-bold text-green-700">Kelas ${grade}</h2>
+                        <p class="text-sm text-gray-500 text-center">${data.title.split(' - ')[1] || 'Materi PJOK'}</p>
+                    </button>
+                `;
+            }).join('') : `
+                <div class="col-span-full text-center p-8 bg-yellow-100 rounded-xl text-yellow-800">
+                    <p class="font-bold text-xl">Database Materi Kosong!</p>
+                    <p class="mt-2">Silakan tambahkan materi pertama Anda melalui Mode Admin.</p>
+                </div>
+            `;
+
+            appContainer.innerHTML = `
+                <header class="text-center py-6 bg-green-500 rounded-xl mb-8 card-shadow">
+                    <h1 class="text-4xl font-extrabold text-white">PJOK SD/MI Asyik!</h1>
+                    <p class="text-white mt-2 text-xl font-medium">Belajar Gerak dan Sehat bersama Bu Siti 🍎</p>
+                </header>
+
+                <main class="grid grid-cols-2 md:grid-cols-3 gap-6">
+                    ${content}
+                </main>
+
+                <footer class="text-center mt-12 text-gray-500 text-sm">
+                    Dibuat agar ringan dan cepat di semua perangkat (Responsif Mobile & Desktop).
+                    <button onclick="navigate('ADMIN')" class="text-red-500 hover:text-red-700 font-semibold ml-4">
+                        [Mode Admin]
+                    </button>
+                </footer>
+            `;
+        }
+
+        function renderGradeSelect() {
+            const gradeData = state.firestoreMaterials[state.selectedGrade];
+            if (!gradeData) return navigate('HOME');
+
+            appContainer.innerHTML = `
+                <div class="mb-6">
+                    <button onclick="navigate('HOME')" class="text-green-600 hover:text-green-800 flex items-center mb-4 transition duration-200">
+                        <svg class="w-5 h-5 mr-1" fill="none" stroke="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10 19l-7-7m0 0l7-7m-7 7h18"></path></svg>
+                        Kembali ke Pilihan Kelas
+                    </button>
+                    <h1 class="text-3xl font-bold text-green-800 mb-2">${gradeData.title}</h1>
+                    <p class="text-lg text-gray-600">Pilih materi yang ingin kamu pelajari hari ini:</p>
+                </div>
+
+                <div class="space-y-4">
+                    ${gradeData.material.map(m => `
+                        <div onclick="navigate('MATERIAL_DETAIL', ${m.grade}, '${m.id}')"
+                            class="p-4 bg-white rounded-lg card-shadow hover:bg-yellow-50 cursor-pointer transition duration-200 flex items-center space-x-4">
+                            <span class="text-3xl">${m.icon}</span>
+                            <p class="font-semibold text-xl text-green-700">${m.name}</p>
+                        </div>
+                    `).join('')}
+                </div>
+            `;
+        }
+
+        function renderMaterialDetail() {
+            const gradeData = state.firestoreMaterials[state.selectedGrade];
+            const material = gradeData?.material.find(m => m.id === state.selectedMaterialId);
+
+            if (!material) return navigate('HOME');
+
+            // Cek apakah ada kuis untuk materi ini
+            const hasQuiz = material.quiz && material.quiz.questions.length > 0;
+            
+            // Tab Navigation
+            const tabs = `
+                <div class="flex border-b-2 border-gray-200 mb-8 overflow-x-auto">
+                    ${['STORY', 'VAK', 'QUIZ'].map(tab => {
+                        const isDisabled = tab === 'QUIZ' && !hasQuiz;
+                        return `
+                            <button onclick="setActiveTab('${tab}')"
+                                class="px-4 py-3 text-center font-bold text-lg whitespace-nowrap
+                                    ${state.activeTab === tab ? 'text-orange-500 active-tab' : 'text-gray-500 hover:text-orange-400'}
+                                    ${isDisabled ? 'opacity-50 cursor-not-allowed' : ''}"
+                                ${isDisabled ? 'disabled' : ''}
+                            >
+                                ${tab === 'STORY' ? '1. Cerita Bu Siti' : tab === 'VAK' ? '2. Gaya Belajar (VAK)' : '3. Kuis Interaktif'}
+                            </button>
+                        `;
+                    }).join('')}
+                </div>
+            `;
+
+            let content = '';
+            if (state.activeTab === 'STORY') {
+                content = renderStoryContent(material.story);
+            } else if (state.activeTab === 'VAK') {
+                content = renderVAKContent(material);
+            } else if (state.activeTab === 'QUIZ') {
+                 if (hasQuiz) {
+                     content = renderMatchingQuiz(state.quizData);
+                 } else {
+                     content = `<div class="p-8 bg-yellow-100 border-l-4 border-yellow-500 rounded-lg text-yellow-800">
+                        Maaf, kuis interaktif belum tersedia untuk materi ini.
+                    </div>`;
+                 }
+            }
+
+            const header = `
+                <div class="mb-6">
+                    <button onclick="navigate('GRADE_SELECT', state.selectedGrade)" class="text-green-600 hover:text-green-800 flex items-center mb-4 transition duration-200">
+                        <svg class="w-5 h-5 mr-1" fill="none" stroke="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10 19l-7-7m0 0l7-7m-7 7h18"></path></svg>
+                        Kembali ke Materi Kelas ${state.selectedGrade}
+                    </button>
+                    <h1 class="text-3xl font-extrabold text-green-900">${material.icon} ${material.name}</h1>
+                    <p class="text-lg text-gray-600">Pelajari materi ini dengan cara yang paling kamu sukai!</p>
+                </div>
+            `;
+
+            appContainer.innerHTML = header + tabs + content;
+        }
+
+        function renderStoryContent(story) {
+            return `
+                <div class="bg-white p-6 md:p-8 rounded-xl card-shadow border-t-4 border-orange-500">
+                    <h2 class="text-3xl font-extrabold text-orange-600 mb-4 flex items-center">
+                        <span class="mr-2 text-4xl">📚</span> ${story.title}
+                    </h2>
+                    <div class="text-gray-700 leading-relaxed text-lg">
+                        <p class="mb-4 text-green-700 font-semibold italic">Bu Siti berkata: "Setiap gerakan punya cerita dan kekuatan, ayo kita temukan!"</p>
+                        <p class="whitespace-pre-line">${story.content}</p>
+                        <p class="mt-4 text-right text-sm text-gray-500">
+                            (Mendukung gaya belajar Auditori dan cerita menarik).
+                        </p>
+                    </div>
+                </div>
+            `;
+        }
+
+        function renderVAKContent(material) {
+            return `
+                <div class="space-y-8">
+                    <!-- Visual Section -->
+                    <div class="bg-white p-6 rounded-xl card-shadow border-t-4 border-blue-500">
+                        <h3 class="text-2xl font-bold text-blue-600 mb-4 flex items-center">
+                            <span class="mr-2 text-3xl">👀</span> ${material.visual.title}
+                        </h3>
+                        <p class="text-gray-700 mb-4 whitespace-pre-line">${material.visual.content}</p>
+                        <img src="${material.visual.imageUrl}" onerror="this.onerror=null; this.src='https://placehold.co/600x300/FACC15/78350F?text=Gambar+Rusak'" alt="Ilustrasi Materi" class="w-full rounded-lg shadow-md mt-4">
+                        <p class="mt-4 text-sm text-gray-500">
+                            (Fitur ini mendukung gaya belajar Visual).
+                        </p>
+                    </div>
+
+                    <!-- Auditory Section -->
+                    <div class="bg-white p-6 rounded-xl card-shadow border-t-4 border-purple-500">
+                        <h3 class="text-2xl font-bold text-purple-600 mb-4 flex items-center">
+                            <span class="mr-2 text-3xl">🎧</span> ${material.auditory.title}
+                        </h3>
+                        <p class="text-gray-700 mb-4 whitespace-pre-line">${material.auditory.content}</p>
+                        <button class="px-4 py-2 bg-purple-500 text-white font-semibold rounded-lg shadow-md hover:bg-purple-600 transition duration-200">
+                            🔊 Dengarkan Penjelasan Bu Siti (Simulasi Audio)
+                        </button>
+                        <p class="mt-4 text-sm text-gray-500">
+                            (Fitur ini mendukung gaya belajar Auditori).
+                        </p>
+                    </div>
+
+                    <!-- Kinesthetic Section (Dengan Animasi) -->
+                    <div class="bg-green-100 p-6 rounded-xl card-shadow border-t-4 border-green-500 kinesthetic-box">
+                        <h3 class="text-2xl font-bold text-green-700 mb-4 flex items-center">
+                            <span class="mr-2 text-3xl">🤸</span> ${material.kinesthetic.title}
+                        </h3>
+                        <div class="bg-white p-4 rounded-lg border border-green-300">
+                             <p class="text-gray-700 whitespace-pre-line">${material.kinesthetic.content}</p>
+                        </div>
+                        <p class="mt-4 text-right text-sm text-gray-500">
+                            (Fitur ini mendukung gaya belajar Kinestetik dengan ajakan bergerak).
+                        </p>
+                    </div>
+                </div>
+            `;
+        }
+
+        function renderMatchingQuiz(currentQuiz) {
+            if (!currentQuiz) return ''; 
+
+            const isSubmitted = state.isQuizSubmitted;
+            const allCorrect = currentQuiz.questions.every(q => q.isCorrect);
+
+            const terms = currentQuiz.questions.map(q => {
+                const isLocked = q.currentDrop !== null;
+                let bgColor = isLocked ? 'bg-indigo-300' : 'bg-indigo-500';
+                let borderColor = 'border-indigo-700';
+                let resultIcon = '';
+
+                if (isSubmitted) {
+                    if (q.isCorrect) {
+                        bgColor = 'bg-green-300 quiz-success';
+                        borderColor = 'border-green-700';
+                        resultIcon = '✅';
+                    } else {
+                        bgColor = 'bg-red-300';
+                        borderColor = 'border-red-700';
+                        resultIcon = '❌';
+                    }
+                }
+
+                return `
+                    <div id="term-${q.id}"
+                         draggable="${!isLocked && !isSubmitted}"
+                         ondragstart="drag(event)"
+                         class="draggable p-3 mb-2 rounded-lg font-bold text-white shadow-lg ${bgColor} border-b-4 ${borderColor} text-center transition duration-150">
+                        ${q.term} ${resultIcon}
+                    </div>
+                `;
+            }).join('');
+
+            const definitions = currentQuiz.definitions.map(d => {
+                const occupiedTerm = currentQuiz.questions.find(q => q.currentDrop === d.id);
+                let dropContent = 'Jatuhkan di sini';
+                let dropClasses = 'text-gray-500 italic';
+
+                if (occupiedTerm) {
+                    dropContent = occupiedTerm.term;
+                    dropClasses = 'text-green-800 font-bold';
+                }
+
+                return `
+                    <div id="def-${d.id}"
+                         ondrop="drop(event)"
+                         ondragover="allowDrop(event)"
+                         ondragleave="handleDragLeave(event)"
+                         class="dropzone bg-white p-4 rounded-lg card-shadow text-center">
+                        <p class="text-sm font-semibold text-gray-600 mb-2">Definisi ${d.id}:</p>
+                        <p class="mb-4">${d.text}</p>
+                        <div class="h-10 border-2 border-dashed rounded-lg flex items-center justify-center bg-gray-100">
+                            <span class="${dropClasses}">${occupiedTerm ? dropContent : 'Jatuhkan di sini'}</span>
+                        </div>
+                    </div>
+                `;
+            }).join('');
+
+            let submitButton = '';
+            if (!isSubmitted) {
+                submitButton = `
+                    <button onclick="checkQuizResult()" class="w-full py-3 mt-6 bg-orange-500 text-white text-xl font-bold rounded-xl shadow-lg hover:bg-orange-600 transition duration-300">
+                        Periksa Jawaban (Level C1-C2)
+                    </button>
+                `;
+            } else {
+                let message = allCorrect ?
+                    `<div class="p-4 mt-4 bg-green-500 text-white font-bold rounded-lg text-center">🎉 HEBAT! Semua jawabanmu BENAR!</div>` :
+                    `<div class="p-4 mt-4 bg-red-500 text-white font-bold rounded-lg text-center">⚠️ Ada yang belum tepat. Coba perhatikan lagi dan ulangi kuis!</div>`;
+
+                submitButton = `
+                    ${message}
+                    <button onclick="resetQuiz()" class="w-full py-2 mt-4 bg-gray-500 text-white font-semibold rounded-xl hover:bg-gray-600 transition duration-300">
+                        Ulangi Kuis
+                    </button>
+                `;
+            }
+
+            return `
+                <div class="bg-white p-6 md:p-8 rounded-xl card-shadow border-t-4 border-teal-500">
+                    <h2 class="text-3xl font-extrabold text-teal-600 mb-4 flex items-center">
+                        <span class="mr-2 text-4xl">🕹️</span> ${currentQuiz.title}
+                    </h2>
+                    <p class="text-gray-700 mb-6">${currentQuiz.description}</p>
+                    <div class="grid grid-cols-1 md:grid-cols-3 gap-6">
+                        <div class="col-span-1 p-4 border-r border-gray-200">
+                            <h3 class="font-bold text-xl mb-3 text-indigo-700">Pilihan Istilah (C1):</h3>
+                            ${terms}
+                            <p class="text-xs mt-4 text-gray-500">Ini menguji kemampuan Mengingat dan Memahami (C1-C2).</p>
+                        </div>
+                        <div class="col-span-1 md:col-span-2 space-y-4">
+                            <h3 class="font-bold text-xl mb-3 text-teal-700">Area Pencocokan (C2):</h3>
+                            ${definitions}
+                        </div>
+                    </div>
+                    
+                    <div class="mt-8 p-4 bg-gray-100 rounded-lg">
+                        <h4 class="font-bold text-gray-700">Aktivitas C3 - C6 (Analisis & Kreasi):</h4>
+                        <p class="text-sm text-gray-600">
+                            Untuk menguji level kognitif yang lebih tinggi (C3-C6), Bu Siti dapat memberikan tugas:
+                            <br>1. **Aplikasi (C3):** Buat video singkat mempraktikkan gerakan ini.
+                            <br>2. **Analisis (C4):** Bandingkan dua gerakan, mana yang paling efisien?
+                            <br>3. **Evaluasi (C5):** Beri saran perbaikan untuk cara temanmu bergerak.
+                            <br>4. **Kreasi (C6):** Rancang rangkaian gerakan baru dari materi yang dipelajari.
+                        </p>
+                    </div>
+
+                    ${submitButton}
+                </div>
+            `;
+        }
+
+
+        // --- ADMIN PANEL RENDERERS ---
+
+        function renderAdminPanel() {
+            const tabs = `
+                <div class="flex border-b-2 border-gray-200 mb-8 overflow-x-auto">
+                    ${['LIST', 'FORM'].map(tab => `
+                        <button onclick="setActiveTab('${tab}')"
+                            class="px-4 py-3 text-center font-bold text-lg whitespace-nowrap
+                                ${state.activeTab === tab ? 'text-red-500 active-tab border-red-500' : 'text-gray-500 hover:text-red-400'}"
+                        >
+                            ${tab === 'LIST' ? 'Daftar Materi' : (state.adminEditForm.docId ? 'Edit Materi' : 'Tambah Materi Baru')}
+                        </button>
+                    `).join('')}
+                </div>
+            `;
+
+            let content = '';
+            if (state.activeTab === 'LIST') {
+                content = renderAdminList();
+            } else if (state.activeTab === 'FORM') {
+                content = renderAdminForm();
+            }
+
+            appContainer.innerHTML = `
+                <div class="mb-6">
+                    <button onclick="navigate('HOME')" class="text-green-600 hover:text-green-800 flex items-center mb-4 transition duration-200">
+                        <svg class="w-5 h-5 mr-1" fill="none" stroke="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10 19l-7-7m0 0l7-7m-7 7h18"></path></svg>
+                        Kembali ke Halaman Utama
+                    </button>
+                    <h1 class="text-3xl font-extrabold text-red-700 mb-2">Panel Admin 🔒</h1>
+                    <p class="text-lg text-gray-600">Kelola Materi PJOK SD/MI (CRUD Firestore)</p>
+                </div>
+                ${tabs}
+                ${content}
+            `;
+        }
+
+        function renderAdminList() {
+            const materials = Object.values(state.firestoreMaterials).flatMap(g => g.material);
+
+            return `
+                <div class="space-y-4">
+                    <button onclick="resetAdminForm(); setActiveTab('FORM');" class="bg-red-500 text-white font-bold px-4 py-2 rounded-lg hover:bg-red-600 transition">
+                        + Tambah Materi Baru
+                    </button>
+                    ${materials.length === 0 ? `
+                        <div class="p-4 admin-box rounded-xl text-amber-800 font-semibold mt-4">
+                            Belum ada materi di database. Silakan tambahkan satu!
+                        </div>
+                    ` : materials.sort((a, b) => a.grade - b.grade).map(m => `
+                        <div class="p-4 bg-white rounded-lg card-shadow flex justify-between items-center border-l-4 border-amber-500">
+                            <div>
+                                <p class="text-sm font-semibold text-gray-500">Kelas ${m.grade}</p>
+                                <p class="font-bold text-xl text-red-700">${m.icon} ${m.name}</p>
+                            </div>
+                            <div class="flex space-x-2">
+                                <button onclick="editMaterial(${JSON.stringify(m).replace(/"/g, '&quot;')})" class="text-blue-500 hover:text-blue-700 p-2 rounded-full hover:bg-blue-100" title="Edit Materi">
+                                    <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-9-4l9-9m-7 7l-2 2"></path></svg>
+                                </button>
+                                <button onclick="deleteMaterial('${m.docId}', '${m.name}')" class="text-red-500 hover:text-red-700 p-2 rounded-full hover:bg-red-100" title="Hapus Materi">
+                                    <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"></path></svg>
+                                </button>
+                            </div>
+                        </div>
+                    `).join('')}
+                </div>
+            `;
+        }
+
+        function renderAdminForm() {
+            const form = state.adminEditForm;
+            const isEditing = !!form.docId;
+
+            return `
+                <div class="bg-white p-6 md:p-8 rounded-xl card-shadow border-t-4 border-red-500">
+                    <h3 class="text-2xl font-bold text-red-700 mb-4">${isEditing ? 'Edit Materi' : 'Tambah Materi Baru'}</h3>
+                    <div class="space-y-4">
+                        <!-- Grup Dasar -->
+                        <div class="grid grid-cols-2 gap-4">
+                            <div>
+                                <label class="block text-sm font-medium text-gray-700">Kelas (1-6) *</label>
+                                <input type="number" min="1" max="6" value="${form.grade}" onchange="updateAdminForm('grade', this.value)" class="mt-1 block w-full border-gray-300 rounded-md shadow-sm p-2 border" required>
+                            </div>
+                            <div>
+                                <label class="block text-sm font-medium text-gray-700">Nama Materi *</label>
+                                <input type="text" value="${form.name}" oninput="updateAdminForm('name', this.value)" class="mt-1 block w-full border-gray-300 rounded-md shadow-sm p-2 border" required>
+                            </div>
+                        </div>
+                        <div>
+                            <label class="block text-sm font-medium text-gray-700">Ikon Emoji (e.g. 🏃‍♂️, 🧘)</label>
+                            <input type="text" value="${form.icon}" oninput="updateAdminForm('icon', this.value)" class="mt-1 block w-full border-gray-300 rounded-md shadow-sm p-2 border">
+                        </div>
+
+                        <hr class="my-6 border-red-200">
+
+                        <!-- Cerita/Auditori -->
+                        <div>
+                            <label class="block text-lg font-bold text-orange-600 mb-2">Cerita Bu Siti (Auditori/Narasi) *</label>
+                            <textarea oninput="updateAdminForm('story', this.value)" rows="4" placeholder="Tuliskan cerita Bu Siti yang menarik di sini..." class="mt-1 block w-full border-gray-300 rounded-md shadow-sm p-2 border">${form.story}</textarea>
+                            <p class="text-xs text-gray-500 mt-1">Gunakan enter/baris baru untuk paragraf baru.</p>
+                        </div>
+                         <div>
+                            <label class="block text-sm font-medium text-gray-700">Konten Auditori Tambahan (Poin Penting)</label>
+                            <textarea oninput="updateAdminForm('auditoryContent', this.value)" rows="3" placeholder="Poin-poin penting untuk didengarkan..." class="mt-1 block w-full border-gray-300 rounded-md shadow-sm p-2 border">${form.auditoryContent}</textarea>
+                        </div>
+
+                        <hr class="my-6 border-blue-200">
+
+                        <!-- Visual -->
+                        <div>
+                            <label class="block text-lg font-bold text-blue-600 mb-2">Deskripsi Konten Visual</label>
+                            <textarea oninput="updateAdminForm('visualContent', this.value)" rows="3" placeholder="Deskripsi gambar atau langkah-langkah visual..." class="mt-1 block w-full border-gray-300 rounded-md shadow-sm p-2 border">${form.visualContent}</textarea>
+                        </div>
+                        <div>
+                            <label class="block text-sm font-medium text-gray-700">URL Gambar Ilustrasi (Visual)</label>
+                            <input type="url" value="${form.visualUrl}" oninput="updateAdminForm('visualUrl', this.value)" placeholder="https://placehold.co/..." class="mt-1 block w-full border-gray-300 rounded-md shadow-sm p-2 border">
+                        </div>
+
+                        <hr class="my-6 border-green-200">
+
+                        <!-- Kinestetik -->
+                        <div>
+                            <label class="block text-lg font-bold text-green-600 mb-2">Aktivitas Kinestetik *</label>
+                            <textarea oninput="updateAdminForm('kinestheticContent', this.value)" rows="4" placeholder="Tuliskan langkah-langkah gerakan yang harus dicoba di sini..." class="mt-1 block w-full border-gray-300 rounded-md shadow-sm p-2 border">${form.kinestheticContent}</textarea>
+                        </div>
+
+                        <hr class="my-6 border-teal-200">
+                        
+                        <!-- Quiz (C1-C2 Matching) -->
+                        <div class="bg-teal-50 p-4 rounded-lg">
+                            <h4 class="text-xl font-bold text-teal-700 mb-3">Kuis Interaktif (C1-C2 Matching)</h4>
+                            <label class="block text-sm font-medium text-gray-700">Judul Kuis</label>
+                            <input type="text" value="${form.quizTitle}" oninput="updateAdminForm('quizTitle', this.value)" class="mt-1 block w-full border-gray-300 rounded-md shadow-sm p-2 border mb-2">
+
+                            <label class="block text-sm font-medium text-gray-700">Deskripsi Kuis</label>
+                            <input type="text" value="${form.quizDescription}" oninput="updateAdminForm('quizDescription', this.value)" class="mt-1 block w-full border-gray-300 rounded-md shadow-sm p-2 border mb-4">
+                            
+                            <label class="block text-sm font-medium text-gray-700">Istilah Kuis (JSON Array - Terms)</label>
+                            <textarea oninput="updateAdminForm('quizTermsJson', this.value)" rows="5" class="mt-1 block w-full border-gray-300 rounded-md shadow-sm p-2 border font-mono text-xs">${form.quizTermsJson}</textarea>
+                            <p class="text-xs text-red-500 mt-1">Format: [{"id": 1, "term": "...", "correctDrop": 1}, ...]</p>
+
+                            <label class="block text-sm font-medium text-gray-700 mt-4">Definisi Kuis (JSON Array - Definitions)</label>
+                            <textarea oninput="updateAdminForm('quizDefinitionsJson', this.value)" rows="5" class="mt-1 block w-full border-gray-300 rounded-md shadow-sm p-2 border font-mono text-xs">${form.quizDefinitionsJson}</textarea>
+                            <p class="text-xs text-red-500 mt-1">Format: [{"id": 1, "text": "..."}, ...]</p>
+                        </div>
+
+
+                        <button onclick="saveMaterial()" class="w-full py-3 mt-6 bg-red-500 text-white text-xl font-bold rounded-xl shadow-lg hover:bg-red-600 transition duration-300">
+                            ${isEditing ? 'Simpan Perubahan Materi' : 'Tambah Materi ke Database'}
+                        </button>
+                         <button onclick="resetAdminForm(); setActiveTab('LIST');" class="w-full py-2 mt-2 bg-gray-300 text-gray-700 font-semibold rounded-xl hover:bg-gray-400 transition duration-300">
+                            Batalkan
+                        </button>
+                    </div>
+                </div>
+            `;
+        }
+
+
+        // --- MAIN RENDER LOOP ---
+
+        function render() {
+            window.scrollTo({ top: 0, behavior: 'smooth' });
+            if (state.view === 'LOADING') {
+                appContainer.innerHTML = document.getElementById('loading').outerHTML;
+            } else if (state.view === 'HOME') {
+                renderHome();
+            } else if (state.view === 'GRADE_SELECT') {
+                renderGradeSelect();
+            } else if (state.view === 'MATERIAL_DETAIL') {
+                renderMaterialDetail();
+            } else if (state.view === 'ADMIN') {
+                renderAdminPanel();
+            }
+        }
+
+        // Jalankan aplikasi saat jendela dimuat
+        window.onload = () => {
+             // 1. Perbaiki: Pastikan semua fungsi global window.xxx terdaftar sebelum ini.
+             // 2. Inisialisasi Firebase
+             initializeFirebase();
+        };
+
+        // Initialize admin form data on load
+        resetAdminForm();
+
+    </script>
+</body>
+</html>
